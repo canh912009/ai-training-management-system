@@ -331,7 +331,8 @@ export default function AdminTrainingPage() {
 
         } catch (error) {
             console.error('Download error:', error)
-            showError('Lỗi', `Có lỗi xảy ra khi tải file: ${error?.message}`)
+            const message = error instanceof Error ? error.message : String(error)
+            showError('Lỗi', `Có lỗi xảy ra khi tải file: ${message}`)
         } finally {
             setBulkUpdateLoading(false)
         }
