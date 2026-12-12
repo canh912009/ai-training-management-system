@@ -92,8 +92,7 @@ export default function LoginPage() {
 
                 <Button
                     asChild
-                    variant="outline"
-                    className="w-full mt-3"
+                    className="w-full mt-3 bg-red-600 text-white hover:bg-red-700"
                 >
                     <a
                         href="https://www.google.com"
