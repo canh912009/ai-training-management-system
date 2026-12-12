@@ -1,3 +1,5 @@
+import { Button } from '@/components/ui/button'
+
 export default function LoginPage() {
     return (
         <div style={{
@@ -87,6 +89,20 @@ export default function LoginPage() {
                         display: 'none'
                     }}></div>
                 </form>
+
+                <Button
+                    asChild
+                    variant="outline"
+                    className="w-full mt-3"
+                >
+                    <a
+                        href="https://www.google.com"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                    >
+                        Đi tới Google
+                    </a>
+                </Button>
 
                 <div style={{
                     textAlign: 'center',
