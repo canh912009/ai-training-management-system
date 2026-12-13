@@ -93,7 +93,7 @@ export default function LoginPage() {
 
                 <Button
                     asChild
-                    className="w-full mt-3 bg-purple-600 text-white hover:bg-purple-700"
+                    className="w-full mt-3 bg-red-600 text-white hover:bg-red-700"
                 >
                     <Link href="/ThumbnailFigmaTest">
                         Đi tới Figma
