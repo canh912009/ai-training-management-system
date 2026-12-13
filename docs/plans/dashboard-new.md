@@ -10,7 +10,7 @@
 - [x] **Chuẩn bị & Nền tảng**: Duyệt kế hoạch, tạo nhánh `feat/dashboard-new` từ `main`, tạo Jira tasks, thêm types vào `src/types/index.ts`, cài `recharts`
 - [x] **Task 1 (`SCRUM-9`) — Backend API**: Xây dựng `GET /api/admin/dashboard-new` ([SCRUM-9](https://nguyencanhvnu.atlassian.net/browse/SCRUM-9))
 - [x] **Task 2 (`SCRUM-10`) — Chart Components**: Tạo bộ component biểu đồ & bảng trong `src/components/admin/dashboard-new/*` ([SCRUM-10](https://nguyencanhvnu.atlassian.net/browse/SCRUM-10))
-- [ ] **Task 3 (`SCRUM-11`) — Page Integration & Sidebar**: Xây dựng trang `src/app/admin/dashboard-new/page.tsx` và gắn mục **"Dashboard mới"** vào `src/components/admin/sidebar.tsx` ([SCRUM-11](https://nguyencanhvnu.atlassian.net/browse/SCRUM-11))
+- [x] **Task 3 (`SCRUM-11`) — Page Integration & Sidebar**: Xây dựng trang `src/app/admin/dashboard-new/page.tsx` và gắn mục **"Dashboard mới"** vào `src/components/admin/sidebar.tsx` ([SCRUM-11](https://nguyencanhvnu.atlassian.net/browse/SCRUM-11))
 - [ ] **Kiểm chứng cuối**: Chạy `npx tsc --noEmit`, `pnpm lint`, kiểm thử thủ công đầy đủ các bộ lọc và trạng thái UI (`loading`, `error`, `empty`, `success`)
 
 ## 2. Ghi chú phát sinh
