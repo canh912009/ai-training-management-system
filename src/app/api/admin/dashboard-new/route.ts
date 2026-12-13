@@ -8,7 +8,7 @@ import { getAdminFromToken, createApiResponse } from '@/lib/auth'
 import {
     CommonFilter,
     DashboardDateRange,
-    DashboardDemographicItem,
+    DashboardDemographics,
     DashboardNewData,
     DashboardRecentPendingFile,
     DashboardStatusBreakdownItem,
@@ -19,6 +19,11 @@ import {
     Region,
     TrainingStatus,
 } from '@/types'
+
+// Chuẩn hóa múi giờ Việt Nam (UTC+7, không có DST) để đồng bộ giữa local/Docker/cloud
+const VN_OFFSET_HOURS = 7
+const VN_OFFSET_MS = VN_OFFSET_HOURS * 60 * 60 * 1000
+const DAY_MS = 24 * 60 * 60 * 1000
 
 const querySchema = z.object({
     range: z.enum(['7d', '30d', '90d', 'all']).default('30d'),
@@ -35,40 +40,119 @@ const querySchema = z.object({
         .default(CommonFilter.ALL),
 })
 
-function startOfDay(date: Date): Date {
-    return new Date(date.getFullYear(), date.getMonth(), date.getDate(), 0, 0, 0, 0)
+interface VnCalendarDate {
+    year: number
+    month: number // 0-indexed (0..11)
+    day: number
 }
 
-function addDays(date: Date, days: number): Date {
-    const next = new Date(date.getTime())
-    next.setDate(next.getDate() + days)
-    return next
+interface DemographicsAggregateRow {
+    totalUsers: bigint | number
+    regionN: bigint | number | null
+    regionM: bigint | number | null
+    regionS: bigint | number | null
+    regionUnknown: bigint | number | null
+    genderM: bigint | number | null
+    genderF: bigint | number | null
+    genderO: bigint | number | null
+    genderUnknown: bigint | number | null
+    ageUnder18: bigint | number | null
+    age18To25: bigint | number | null
+    age26To35: bigint | number | null
+    age36To50: bigint | number | null
+    ageOver50: bigint | number | null
+    ageUnknown: bigint | number | null
 }
 
-function startOfWeekMonday(date: Date): Date {
-    const dayStart = startOfDay(date)
-    const diffToMonday = (dayStart.getDay() + 6) % 7
-    return addDays(dayStart, -diffToMonday)
+interface TrendAggregateRow {
+    bucketKey: string
+    uploads: bigint | number
+    approved: bigint | number | null
+    rejected: bigint | number | null
+    pending: bigint | number | null
+}
+
+interface TopContributorRow {
+    userId: number
+    phone: string
+    region: string | null
+    totalFiles: bigint | number
+    approvedFiles: bigint | number | null
+    pendingFiles: bigint | number | null
+    rejectedFiles: bigint | number | null
+}
+
+function toCount(value: bigint | number | null | undefined): number {
+    if (value === null || value === undefined) {
+        return 0
+    }
+    return Number(value)
 }
 
 function pad2(value: number): string {
     return String(value).padStart(2, '0')
 }
 
-function formatDayKey(date: Date): string {
-    return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`
+function toVnCalendarDate(utcDate: Date): VnCalendarDate {
+    const shifted = new Date(utcDate.getTime() + VN_OFFSET_MS)
+    return {
+        year: shifted.getUTCFullYear(),
+        month: shifted.getUTCMonth(),
+        day: shifted.getUTCDate(),
+    }
 }
 
-function formatDayLabel(date: Date): string {
-    return `${pad2(date.getDate())}/${pad2(date.getMonth() + 1)}`
+function vnMidnightToUtc(date: VnCalendarDate): Date {
+    return new Date(Date.UTC(date.year, date.month, date.day, 0, 0, 0, 0) - VN_OFFSET_MS)
 }
 
-function formatMonthKey(date: Date): string {
-    return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}`
+function addVnDays(date: VnCalendarDate, days: number): VnCalendarDate {
+    const utc = new Date(Date.UTC(date.year, date.month, date.day) + days * DAY_MS)
+    return {
+        year: utc.getUTCFullYear(),
+        month: utc.getUTCMonth(),
+        day: utc.getUTCDate(),
+    }
 }
 
-function formatMonthLabel(date: Date): string {
-    return `${pad2(date.getMonth() + 1)}/${date.getFullYear()}`
+function startOfVnWeekMonday(date: VnCalendarDate): VnCalendarDate {
+    const utcDay = new Date(Date.UTC(date.year, date.month, date.day)).getUTCDay()
+    const diffToMonday = (utcDay + 6) % 7
+    return addVnDays(date, -diffToMonday)
+}
+
+function formatDayKey(date: VnCalendarDate): string {
+    return `${date.year}-${pad2(date.month + 1)}-${pad2(date.day)}`
+}
+
+function formatDayLabel(date: VnCalendarDate): string {
+    return `${pad2(date.day)}/${pad2(date.month + 1)}`
+}
+
+function formatMonthKey(year: number, month: number): string {
+    return `${year}-${pad2(month + 1)}`
+}
+
+function formatMonthLabel(year: number, month: number): string {
+    return `${pad2(month + 1)}/${year}`
+}
+
+function parseMonthKey(key: string): { year: number; month: number } | null {
+    const match = /^(\d{4})-(\d{2})$/.exec(key)
+    if (!match) return null
+    const year = Number(match[1])
+    const month = Number(match[2]) - 1
+    if (month < 0 || month > 11) return null
+    return { year, month }
+}
+
+function formatLabelFromKey(key: string, granularity: DashboardTrendGranularity): string {
+    if (granularity === 'month') {
+        const parsed = parseMonthKey(key)
+        return parsed ? formatMonthLabel(parsed.year, parsed.month) : key
+    }
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(key)
+    return match ? `${match[3]}/${match[2]}` : key
 }
 
 function roundOneDecimal(value: number): number {
@@ -82,38 +166,46 @@ function calculateGrowthPercent(current: number, previous: number): number {
     return roundOneDecimal(((current - previous) / previous) * 100)
 }
 
-function getDateWindows(range: DashboardDateRange, todayStart: Date): {
-    rangeStart: Date | null
-    prevStart: Date | null
+function getDateWindows(range: DashboardDateRange, todayVn: VnCalendarDate): {
+    rangeStartVn: VnCalendarDate | null
+    rangeStartUtc: Date | null
+    prevStartUtc: Date | null
     granularity: DashboardTrendGranularity
 } {
     if (range === 'all') {
         return {
-            rangeStart: null,
-            prevStart: null,
+            rangeStartVn: null,
+            rangeStartUtc: null,
+            prevStartUtc: null,
             granularity: 'month',
         }
     }
 
     const days = range === '7d' ? 7 : range === '30d' ? 30 : 90
-    const rangeStart = addDays(todayStart, -(days - 1))
-    const prevStart = addDays(rangeStart, -days)
+    const rangeStartVn = addVnDays(todayVn, -(days - 1))
+    const prevStartVn = addVnDays(rangeStartVn, -days)
     const granularity: DashboardTrendGranularity = range === '90d' ? 'week' : 'day'
 
-    return { rangeStart, prevStart, granularity }
+    return {
+        rangeStartVn,
+        rangeStartUtc: vnMidnightToUtc(rangeStartVn),
+        prevStartUtc: vnMidnightToUtc(prevStartVn),
+        granularity,
+    }
 }
 
-function buildTrend(
-    files: Array<{ createdAt: Date; trainingStatus: string }>,
+function buildTrendFromAggregates(
+    rows: TrendAggregateRow[],
     granularity: DashboardTrendGranularity,
-    rangeStart: Date | null,
-    todayStart: Date
+    rangeStartVn: VnCalendarDate | null,
+    todayVn: VnCalendarDate
 ): DashboardTrendPoint[] {
     const buckets = new Map<string, DashboardTrendPoint>()
 
-    if (granularity === 'day' && rangeStart) {
-        let cursor = new Date(rangeStart.getTime())
-        while (cursor <= todayStart) {
+    if (granularity === 'day' && rangeStartVn) {
+        const endKey = formatDayKey(todayVn)
+        let cursor = rangeStartVn
+        while (formatDayKey(cursor) <= endKey) {
             const key = formatDayKey(cursor)
             buckets.set(key, {
                 key,
@@ -123,12 +215,12 @@ function buildTrend(
                 rejected: 0,
                 pending: 0,
             })
-            cursor = addDays(cursor, 1)
+            cursor = addVnDays(cursor, 1)
         }
-    } else if (granularity === 'week' && rangeStart) {
-        let cursor = startOfWeekMonday(rangeStart)
-        const lastWeekStart = startOfWeekMonday(todayStart)
-        while (cursor <= lastWeekStart) {
+    } else if (granularity === 'week' && rangeStartVn) {
+        let cursor = startOfVnWeekMonday(rangeStartVn)
+        const lastWeekKey = formatDayKey(startOfVnWeekMonday(todayVn))
+        while (formatDayKey(cursor) <= lastWeekKey) {
             const key = formatDayKey(cursor)
             buckets.set(key, {
                 key,
@@ -138,146 +230,128 @@ function buildTrend(
                 rejected: 0,
                 pending: 0,
             })
-            cursor = addDays(cursor, 7)
+            cursor = addVnDays(cursor, 7)
         }
     } else if (granularity === 'month') {
-        if (files.length === 0) {
+        if (rows.length === 0) {
             return []
         }
 
-        let earliest = files[0].createdAt
-        for (const file of files) {
-            if (file.createdAt < earliest) {
-                earliest = file.createdAt
+        const firstParsed = parseMonthKey(rows[0].bucketKey)
+        const lastRowParsed = parseMonthKey(rows[rows.length - 1].bucketKey)
+        if (firstParsed) {
+            let year = firstParsed.year
+            let month = firstParsed.month
+            let endYear = todayVn.year
+            let endMonth = todayVn.month
+
+            if (
+                lastRowParsed &&
+                (lastRowParsed.year > endYear ||
+                    (lastRowParsed.year === endYear && lastRowParsed.month > endMonth))
+            ) {
+                endYear = lastRowParsed.year
+                endMonth = lastRowParsed.month
+            }
+
+            while (year < endYear || (year === endYear && month <= endMonth)) {
+                const key = formatMonthKey(year, month)
+                buckets.set(key, {
+                    key,
+                    label: formatMonthLabel(year, month),
+                    uploads: 0,
+                    approved: 0,
+                    rejected: 0,
+                    pending: 0,
+                })
+                month += 1
+                if (month > 11) {
+                    month = 0
+                    year += 1
+                }
             }
         }
+    }
 
-        let year = earliest.getFullYear()
-        let month = earliest.getMonth()
-        const endYear = todayStart.getFullYear()
-        const endMonth = todayStart.getMonth()
+    for (const row of rows) {
+        const key = row.bucketKey
+        const existing = buckets.get(key)
+        const point: DashboardTrendPoint = existing ?? {
+            key,
+            label: formatLabelFromKey(key, granularity),
+            uploads: 0,
+            approved: 0,
+            rejected: 0,
+            pending: 0,
+        }
 
-        while (year < endYear || (year === endYear && month <= endMonth)) {
-            const cursor = new Date(year, month, 1)
-            const key = formatMonthKey(cursor)
-            buckets.set(key, {
-                key,
-                label: formatMonthLabel(cursor),
-                uploads: 0,
-                approved: 0,
-                rejected: 0,
-                pending: 0,
-            })
-            month += 1
-            if (month > 11) {
-                month = 0
-                year += 1
-            }
+        point.uploads += toCount(row.uploads)
+        point.approved += toCount(row.approved)
+        point.rejected += toCount(row.rejected)
+        point.pending += toCount(row.pending)
+
+        if (!existing) {
+            buckets.set(key, point)
         }
     }
 
-    for (const file of files) {
-        let key: string
-        if (granularity === 'day') {
-            key = formatDayKey(file.createdAt)
-        } else if (granularity === 'week') {
-            key = formatDayKey(startOfWeekMonday(file.createdAt))
-        } else {
-            key = formatMonthKey(file.createdAt)
-        }
-
-        const bucket = buckets.get(key)
-        if (!bucket) {
-            continue
-        }
-
-        bucket.uploads += 1
-        if (file.trainingStatus === TrainingStatus.APPROVED) {
-            bucket.approved += 1
-        } else if (file.trainingStatus === TrainingStatus.REJECTED) {
-            bucket.rejected += 1
-        } else if (file.trainingStatus === TrainingStatus.PENDING) {
-            bucket.pending += 1
-        }
-    }
-
-    return Array.from(buckets.values())
+    return Array.from(buckets.values()).sort((a, b) => a.key.localeCompare(b.key))
 }
 
-function getAgeGroupKey(age: number | null): string {
-    if (age === null || age === undefined) {
-        return 'UNKNOWN'
-    }
-    if (age < 18) return '<18'
-    if (age <= 25) return '18-25'
-    if (age <= 35) return '26-35'
-    if (age <= 50) return '36-50'
-    return '>50'
-}
-
-function buildDemographics(
-    users: Array<{ region: string | null; gender: string | null; age: number | null }>
-): {
-    byRegion: DashboardDemographicItem[]
-    byGender: DashboardDemographicItem[]
-    byAgeGroup: DashboardDemographicItem[]
-} {
-    const regionCounts = new Map<string, number>([
-        [Region.BAC, 0],
-        [Region.TRUNG, 0],
-        [Region.NAM, 0],
-        ['UNKNOWN', 0],
-    ])
-
-    const genderCounts = new Map<string, number>([
-        [Gender.MALE, 0],
-        [Gender.FEMALE, 0],
-        [Gender.OTHER, 0],
-        ['UNKNOWN', 0],
-    ])
-
-    const ageCounts = new Map<string, number>([
-        ['<18', 0],
-        ['18-25', 0],
-        ['26-35', 0],
-        ['36-50', 0],
-        ['>50', 0],
-        ['UNKNOWN', 0],
-    ])
-
-    for (const user of users) {
-        const regionKey = user.region && regionCounts.has(user.region) ? user.region : 'UNKNOWN'
-        regionCounts.set(regionKey, (regionCounts.get(regionKey) ?? 0) + 1)
-
-        const genderKey = user.gender && genderCounts.has(user.gender) ? user.gender : 'UNKNOWN'
-        genderCounts.set(genderKey, (genderCounts.get(genderKey) ?? 0) + 1)
-
-        const ageKey = getAgeGroupKey(user.age)
-        ageCounts.set(ageKey, (ageCounts.get(ageKey) ?? 0) + 1)
-    }
-
+function buildDemographicsFromAggregate(row?: DemographicsAggregateRow): DashboardDemographics {
     return {
         byRegion: [
-            { key: Region.BAC, label: 'Miền Bắc', count: regionCounts.get(Region.BAC) ?? 0 },
-            { key: Region.TRUNG, label: 'Miền Trung', count: regionCounts.get(Region.TRUNG) ?? 0 },
-            { key: Region.NAM, label: 'Miền Nam', count: regionCounts.get(Region.NAM) ?? 0 },
-            { key: 'UNKNOWN', label: 'Chưa rõ', count: regionCounts.get('UNKNOWN') ?? 0 },
+            { key: Region.BAC, label: 'Miền Bắc', count: toCount(row?.regionN) },
+            { key: Region.TRUNG, label: 'Miền Trung', count: toCount(row?.regionM) },
+            { key: Region.NAM, label: 'Miền Nam', count: toCount(row?.regionS) },
+            { key: 'UNKNOWN', label: 'Chưa rõ', count: toCount(row?.regionUnknown) },
         ],
         byGender: [
-            { key: Gender.MALE, label: 'Nam', count: genderCounts.get(Gender.MALE) ?? 0 },
-            { key: Gender.FEMALE, label: 'Nữ', count: genderCounts.get(Gender.FEMALE) ?? 0 },
-            { key: Gender.OTHER, label: 'Khác', count: genderCounts.get(Gender.OTHER) ?? 0 },
-            { key: 'UNKNOWN', label: 'Chưa rõ', count: genderCounts.get('UNKNOWN') ?? 0 },
+            { key: Gender.MALE, label: 'Nam', count: toCount(row?.genderM) },
+            { key: Gender.FEMALE, label: 'Nữ', count: toCount(row?.genderF) },
+            { key: Gender.OTHER, label: 'Khác', count: toCount(row?.genderO) },
+            { key: 'UNKNOWN', label: 'Chưa rõ', count: toCount(row?.genderUnknown) },
         ],
         byAgeGroup: [
-            { key: '<18', label: 'Dưới 18', count: ageCounts.get('<18') ?? 0 },
-            { key: '18-25', label: '18 - 25', count: ageCounts.get('18-25') ?? 0 },
-            { key: '26-35', label: '26 - 35', count: ageCounts.get('26-35') ?? 0 },
-            { key: '36-50', label: '36 - 50', count: ageCounts.get('36-50') ?? 0 },
-            { key: '>50', label: 'Trên 50', count: ageCounts.get('>50') ?? 0 },
-            { key: 'UNKNOWN', label: 'Chưa rõ', count: ageCounts.get('UNKNOWN') ?? 0 },
+            { key: '<18', label: 'Dưới 18', count: toCount(row?.ageUnder18) },
+            { key: '18-25', label: '18 - 25', count: toCount(row?.age18To25) },
+            { key: '26-35', label: '26 - 35', count: toCount(row?.age26To35) },
+            { key: '36-50', label: '36 - 50', count: toCount(row?.age36To50) },
+            { key: '>50', label: 'Trên 50', count: toCount(row?.ageOver50) },
+            { key: 'UNKNOWN', label: 'Chưa rõ', count: toCount(row?.ageUnknown) },
         ],
     }
+}
+
+function buildStatusBreakdown(
+    approvedFiles: number,
+    pendingFiles: number,
+    rejectedFiles: number,
+    totalFiles: number
+): DashboardStatusBreakdownItem[] {
+    return [
+        {
+            status: TrainingStatus.APPROVED,
+            label: 'Đã duyệt',
+            count: approvedFiles,
+            percentage:
+                totalFiles > 0 ? roundOneDecimal((approvedFiles / totalFiles) * 100) : 0,
+        },
+        {
+            status: TrainingStatus.PENDING,
+            label: 'Chờ duyệt',
+            count: pendingFiles,
+            percentage:
+                totalFiles > 0 ? roundOneDecimal((pendingFiles / totalFiles) * 100) : 0,
+        },
+        {
+            status: TrainingStatus.REJECTED,
+            label: 'Từ chối',
+            count: rejectedFiles,
+            percentage:
+                totalFiles > 0 ? roundOneDecimal((rejectedFiles / totalFiles) * 100) : 0,
+        },
+    ]
 }
 
 export async function GET(request: NextRequest) {
@@ -306,8 +380,12 @@ export async function GET(request: NextRequest) {
 
         const { range, status, region } = parsedQuery.data
         const now = new Date()
-        const todayStart = startOfDay(now)
-        const { rangeStart, prevStart, granularity } = getDateWindows(range, todayStart)
+        const todayVn = toVnCalendarDate(now)
+        const todayStartUtc = vnMidnightToUtc(todayVn)
+        const { rangeStartVn, rangeStartUtc, prevStartUtc, granularity } = getDateWindows(
+            range,
+            todayVn
+        )
 
         const userRegionWhere: Prisma.UserWhereInput =
             region !== CommonFilter.ALL ? { region } : {}
@@ -323,48 +401,87 @@ export async function GET(request: NextRequest) {
             ...fileStatusWhere,
         }
 
-        const fileInRangeWhere: Prisma.AudioTrainingFileWhereInput = {
-            ...fileBaseWhere,
-            ...(rangeStart ? { createdAt: { gte: rangeStart } } : {}),
+        const userRegionSqlWhere =
+            region !== CommonFilter.ALL
+                ? Prisma.sql`WHERE region = ${region}`
+                : Prisma.empty
+
+        const fileSqlConditions: Prisma.Sql[] = []
+        if (region !== CommonFilter.ALL) {
+            fileSqlConditions.push(Prisma.sql`u.region = ${region}`)
         }
+        if (status !== CommonFilter.ALL) {
+            fileSqlConditions.push(Prisma.sql`f.training_status = ${status}`)
+        }
+        if (rangeStartUtc) {
+            fileSqlConditions.push(Prisma.sql`f.created_at >= ${rangeStartUtc}`)
+        }
+        const fileInRangeSqlWhere =
+            fileSqlConditions.length > 0
+                ? Prisma.sql`WHERE ${Prisma.join(fileSqlConditions, ' AND ')}`
+                : Prisma.empty
+
+        const trendUserJoinSql =
+            region !== CommonFilter.ALL
+                ? Prisma.sql`INNER JOIN users u ON u.id = f.user_id`
+                : Prisma.empty
+
+        const trendBucketExpr =
+            granularity === 'day'
+                ? Prisma.sql`DATE_FORMAT(DATE_ADD(f.created_at, INTERVAL 7 HOUR), '%Y-%m-%d')`
+                : granularity === 'week'
+                    ? Prisma.sql`DATE_FORMAT(DATE_SUB(DATE(DATE_ADD(f.created_at, INTERVAL 7 HOUR)), INTERVAL WEEKDAY(DATE_ADD(f.created_at, INTERVAL 7 HOUR)) DAY), '%Y-%m-%d')`
+                    : Prisma.sql`DATE_FORMAT(DATE_ADD(f.created_at, INTERVAL 7 HOUR), '%Y-%m')`
 
         const shouldFetchPending =
             status === CommonFilter.ALL || status === TrainingStatus.PENDING
 
         const [
-            usersForDemographics,
+            demographicsRows,
             newUsersCountOrNull,
             prevPeriodUsers,
             fileStatusGroups,
             prevPeriodFiles,
             todayUploads,
-            trendFiles,
-            contributorGroups,
+            trendRows,
+            topContributorRows,
             recentPendingRaw,
         ] = await Promise.all([
-            db.user.findMany({
-                where: userRegionWhere,
-                select: {
-                    region: true,
-                    gender: true,
-                    age: true,
-                },
-            }),
-            rangeStart
+            db.$queryRaw<DemographicsAggregateRow[]>(Prisma.sql`
+                SELECT
+                    COUNT(*) AS totalUsers,
+                    COALESCE(SUM(CASE WHEN region = 'N' THEN 1 ELSE 0 END), 0) AS regionN,
+                    COALESCE(SUM(CASE WHEN region = 'M' THEN 1 ELSE 0 END), 0) AS regionM,
+                    COALESCE(SUM(CASE WHEN region = 'S' THEN 1 ELSE 0 END), 0) AS regionS,
+                    COALESCE(SUM(CASE WHEN region IS NULL OR region NOT IN ('N', 'M', 'S') THEN 1 ELSE 0 END), 0) AS regionUnknown,
+                    COALESCE(SUM(CASE WHEN gender = 'M' THEN 1 ELSE 0 END), 0) AS genderM,
+                    COALESCE(SUM(CASE WHEN gender = 'F' THEN 1 ELSE 0 END), 0) AS genderF,
+                    COALESCE(SUM(CASE WHEN gender = 'O' THEN 1 ELSE 0 END), 0) AS genderO,
+                    COALESCE(SUM(CASE WHEN gender IS NULL OR gender NOT IN ('M', 'F', 'O') THEN 1 ELSE 0 END), 0) AS genderUnknown,
+                    COALESCE(SUM(CASE WHEN age IS NOT NULL AND age < 18 THEN 1 ELSE 0 END), 0) AS ageUnder18,
+                    COALESCE(SUM(CASE WHEN age >= 18 AND age <= 25 THEN 1 ELSE 0 END), 0) AS age18To25,
+                    COALESCE(SUM(CASE WHEN age >= 26 AND age <= 35 THEN 1 ELSE 0 END), 0) AS age26To35,
+                    COALESCE(SUM(CASE WHEN age >= 36 AND age <= 50 THEN 1 ELSE 0 END), 0) AS age36To50,
+                    COALESCE(SUM(CASE WHEN age > 50 THEN 1 ELSE 0 END), 0) AS ageOver50,
+                    COALESCE(SUM(CASE WHEN age IS NULL THEN 1 ELSE 0 END), 0) AS ageUnknown
+                FROM users
+                ${userRegionSqlWhere}
+            `),
+            rangeStartUtc
                 ? db.user.count({
                       where: {
                           ...userRegionWhere,
-                          createdAt: { gte: rangeStart },
+                          createdAt: { gte: rangeStartUtc },
                       },
                   })
                 : Promise.resolve(null),
-            prevStart && rangeStart
+            prevStartUtc && rangeStartUtc
                 ? db.user.count({
                       where: {
                           ...userRegionWhere,
                           createdAt: {
-                              gte: prevStart,
-                              lt: rangeStart,
+                              gte: prevStartUtc,
+                              lt: rangeStartUtc,
                           },
                       },
                   })
@@ -374,13 +491,13 @@ export async function GET(request: NextRequest) {
                 where: fileBaseWhere,
                 _count: { _all: true },
             }),
-            prevStart && rangeStart
+            prevStartUtc && rangeStartUtc
                 ? db.audioTrainingFile.count({
                       where: {
                           ...fileBaseWhere,
                           createdAt: {
-                              gte: prevStart,
-                              lt: rangeStart,
+                              gte: prevStartUtc,
+                              lt: rangeStartUtc,
                           },
                       },
                   })
@@ -388,27 +505,44 @@ export async function GET(request: NextRequest) {
             db.audioTrainingFile.count({
                 where: {
                     ...fileBaseWhere,
-                    createdAt: { gte: todayStart },
+                    createdAt: { gte: todayStartUtc },
                 },
             }),
-            db.audioTrainingFile.findMany({
-                where: fileInRangeWhere,
-                select: {
-                    createdAt: true,
-                    trainingStatus: true,
-                },
-            }),
-            db.audioTrainingFile.groupBy({
-                by: ['userId', 'trainingStatus'],
-                where: fileInRangeWhere,
-                _count: { _all: true },
-            }),
+            db.$queryRaw<TrendAggregateRow[]>(Prisma.sql`
+                SELECT
+                    ${trendBucketExpr} AS bucketKey,
+                    COUNT(*) AS uploads,
+                    COALESCE(SUM(CASE WHEN f.training_status = 'approved' THEN 1 ELSE 0 END), 0) AS approved,
+                    COALESCE(SUM(CASE WHEN f.training_status = 'rejected' THEN 1 ELSE 0 END), 0) AS rejected,
+                    COALESCE(SUM(CASE WHEN f.training_status = 'pending' THEN 1 ELSE 0 END), 0) AS pending
+                FROM audio_training_files f
+                ${trendUserJoinSql}
+                ${fileInRangeSqlWhere}
+                GROUP BY bucketKey
+                ORDER BY bucketKey ASC
+            `),
+            db.$queryRaw<TopContributorRow[]>(Prisma.sql`
+                SELECT
+                    u.id AS userId,
+                    u.phone AS phone,
+                    u.region AS region,
+                    COUNT(*) AS totalFiles,
+                    COALESCE(SUM(CASE WHEN f.training_status = 'approved' THEN 1 ELSE 0 END), 0) AS approvedFiles,
+                    COALESCE(SUM(CASE WHEN f.training_status = 'pending' THEN 1 ELSE 0 END), 0) AS pendingFiles,
+                    COALESCE(SUM(CASE WHEN f.training_status = 'rejected' THEN 1 ELSE 0 END), 0) AS rejectedFiles
+                FROM audio_training_files f
+                INNER JOIN users u ON u.id = f.user_id
+                ${fileInRangeSqlWhere}
+                GROUP BY u.id, u.phone, u.region
+                ORDER BY totalFiles DESC, approvedFiles DESC, u.id ASC
+                LIMIT 8
+            `),
             shouldFetchPending
                 ? db.audioTrainingFile.findMany({
                       where: {
                           ...fileRegionWhere,
                           trainingStatus: TrainingStatus.PENDING,
-                          ...(rangeStart ? { createdAt: { gte: rangeStart } } : {}),
+                          ...(rangeStartUtc ? { createdAt: { gte: rangeStartUtc } } : {}),
                       },
                       orderBy: { createdAt: 'desc' },
                       take: 8,
@@ -429,7 +563,8 @@ export async function GET(request: NextRequest) {
                 : Promise.resolve([]),
         ])
 
-        const totalUsers = usersForDemographics.length
+        const demographicsRow = demographicsRows[0]
+        const totalUsers = toCount(demographicsRow?.totalUsers)
         const newUsersInRange = newUsersCountOrNull ?? totalUsers
         const usersGrowthPercent =
             range === 'all' ? null : calculateGrowthPercent(newUsersInRange, prevPeriodUsers)
@@ -448,108 +583,21 @@ export async function GET(request: NextRequest) {
         }
 
         const totalFiles = approvedFiles + pendingFiles + rejectedFiles
-        const filesInRange = trendFiles.length
+        const filesInRange = trendRows.reduce((sum, row) => sum + toCount(row.uploads), 0)
         const filesGrowthPercent =
             range === 'all' ? null : calculateGrowthPercent(filesInRange, prevPeriodFiles)
         const approvalRate =
             totalFiles > 0 ? roundOneDecimal((approvedFiles / totalFiles) * 100) : 0
 
-        const statusBreakdown: DashboardStatusBreakdownItem[] = [
-            {
-                status: TrainingStatus.APPROVED,
-                label: 'Đã duyệt',
-                count: approvedFiles,
-                percentage:
-                    totalFiles > 0 ? roundOneDecimal((approvedFiles / totalFiles) * 100) : 0,
-            },
-            {
-                status: TrainingStatus.PENDING,
-                label: 'Chờ duyệt',
-                count: pendingFiles,
-                percentage:
-                    totalFiles > 0 ? roundOneDecimal((pendingFiles / totalFiles) * 100) : 0,
-            },
-            {
-                status: TrainingStatus.REJECTED,
-                label: 'Từ chối',
-                count: rejectedFiles,
-                percentage:
-                    totalFiles > 0 ? roundOneDecimal((rejectedFiles / totalFiles) * 100) : 0,
-            },
-        ]
-
-        const contributorMap = new Map<
-            number,
-            {
-                totalFiles: number
-                approvedFiles: number
-                pendingFiles: number
-                rejectedFiles: number
-            }
-        >()
-
-        for (const group of contributorGroups) {
-            const current = contributorMap.get(group.userId) ?? {
-                totalFiles: 0,
-                approvedFiles: 0,
-                pendingFiles: 0,
-                rejectedFiles: 0,
-            }
-            const count = group._count._all
-            current.totalFiles += count
-            if (group.trainingStatus === TrainingStatus.APPROVED) {
-                current.approvedFiles += count
-            } else if (group.trainingStatus === TrainingStatus.PENDING) {
-                current.pendingFiles += count
-            } else if (group.trainingStatus === TrainingStatus.REJECTED) {
-                current.rejectedFiles += count
-            }
-            contributorMap.set(group.userId, current)
-        }
-
-        const topEntries = Array.from(contributorMap.entries())
-            .sort((a, b) => {
-                if (b[1].totalFiles !== a[1].totalFiles) {
-                    return b[1].totalFiles - a[1].totalFiles
-                }
-                if (b[1].approvedFiles !== a[1].approvedFiles) {
-                    return b[1].approvedFiles - a[1].approvedFiles
-                }
-                return a[0] - b[0]
-            })
-            .slice(0, 8)
-
-        let topContributors: DashboardTopContributor[] = []
-        if (topEntries.length > 0) {
-            const topUserIds = topEntries.map(([userId]) => userId)
-            const topUsers = await db.user.findMany({
-                where: { id: { in: topUserIds } },
-                select: {
-                    id: true,
-                    phone: true,
-                    region: true,
-                },
-            })
-            const userById = new Map(topUsers.map((u) => [u.id, u]))
-
-            topContributors = topEntries
-                .map(([userId, counts]) => {
-                    const user = userById.get(userId)
-                    if (!user) {
-                        return null
-                    }
-                    return {
-                        userId: user.id,
-                        phone: user.phone,
-                        region: (user.region as Region | null) ?? null,
-                        totalFiles: counts.totalFiles,
-                        approvedFiles: counts.approvedFiles,
-                        pendingFiles: counts.pendingFiles,
-                        rejectedFiles: counts.rejectedFiles,
-                    }
-                })
-                .filter((item): item is DashboardTopContributor => item !== null)
-        }
+        const topContributors: DashboardTopContributor[] = topContributorRows.map((row) => ({
+            userId: Number(row.userId),
+            phone: row.phone,
+            region: (row.region as Region | null) ?? null,
+            totalFiles: toCount(row.totalFiles),
+            approvedFiles: toCount(row.approvedFiles),
+            pendingFiles: toCount(row.pendingFiles),
+            rejectedFiles: toCount(row.rejectedFiles),
+        }))
 
         const recentPendingFiles: DashboardRecentPendingFile[] = recentPendingRaw.map((file) => ({
             id: file.id,
@@ -582,9 +630,14 @@ export async function GET(request: NextRequest) {
                 todayUploads,
             },
             trendGranularity: granularity,
-            trend: buildTrend(trendFiles, granularity, rangeStart, todayStart),
-            statusBreakdown,
-            demographics: buildDemographics(usersForDemographics),
+            trend: buildTrendFromAggregates(trendRows, granularity, rangeStartVn, todayVn),
+            statusBreakdown: buildStatusBreakdown(
+                approvedFiles,
+                pendingFiles,
+                rejectedFiles,
+                totalFiles
+            ),
+            demographics: buildDemographicsFromAggregate(demographicsRow),
             topContributors,
             recentPendingFiles,
         }

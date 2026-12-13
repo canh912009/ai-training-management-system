@@ -127,7 +127,9 @@ function DashboardLoadingSkeleton() {
 }
 
 export default function AdminDashboardNewPage() {
-    const { user: adminUser, loading: authLoading } = useAdminAuth()
+    const { user: adminUser, loading: authLoading, logout } = useAdminAuth()
+    const logoutRef = useRef(logout)
+    logoutRef.current = logout
 
     const [range, setRange] = useState<DashboardDateRange>(DEFAULT_RANGE)
     const [status, setStatus] = useState<DashboardStatusFilter>(DEFAULT_STATUS)
@@ -163,7 +165,7 @@ export default function AdminDashboardNewPage() {
         try {
             const token = localStorage.getItem('adminToken')
             if (!token) {
-                setError('Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.')
+                logoutRef.current()
                 return
             }
 
@@ -179,6 +181,11 @@ export default function AdminDashboardNewPage() {
                 },
                 signal: controller.signal,
             })
+
+            if (response.status === 401) {
+                logoutRef.current()
+                return
+            }
 
             let payload: ApiResponse<DashboardNewData> | null = null
             try {
@@ -411,7 +418,11 @@ export default function AdminDashboardNewPage() {
                     <AlertCircle className="h-4 w-4" />
                     <AlertTitle>Không thể tải dữ liệu dashboard</AlertTitle>
                     <AlertDescription className="mt-2 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-                        <span>{error}</span>
+                        <span>
+                            {error}
+                            {data &&
+                                ' Dữ liệu hiển thị bên dưới là kết quả của lần tải trước đó.'}
+                        </span>
                         <Button
                             type="button"
                             variant="outline"
@@ -445,8 +456,8 @@ export default function AdminDashboardNewPage() {
                             Không có dữ liệu phù hợp với bộ lọc
                         </h2>
                         <p className="text-sm text-muted-foreground mt-1 max-w-md">
-                            Chưa có người dùng hoặc file audio nào khớp với điều kiện lọc hiện tại.
-                            Hãy thử mở rộng khoảng thời gian hoặc đặt lại bộ lọc.
+                            Chưa có người dùng hoặc file audio nào khớp với điều kiện lọc khu vực và
+                            trạng thái hiện tại. Hãy thử thay đổi hoặc đặt lại bộ lọc.
                         </p>
                         <Button
                             type="button"
@@ -467,7 +478,7 @@ export default function AdminDashboardNewPage() {
             {data && !isEmpty && (
                 <div
                     className={`space-y-6 transition-opacity duration-200 ${
-                        refreshing ? 'opacity-70' : 'opacity-100'
+                        refreshing || error ? 'opacity-60' : 'opacity-100'
                     }`}
                 >
                     {/* Tầng 1: 6 KPI Cards */}

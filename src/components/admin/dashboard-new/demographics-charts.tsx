@@ -185,6 +185,7 @@ export function DemographicsCharts({ demographics }: DemographicsChartsProps) {
                             type="button"
                             size="sm"
                             variant={activeTab === 'age' ? 'default' : 'ghost'}
+                            aria-pressed={activeTab === 'age'}
                             className="h-7 px-2.5 text-xs"
                             onClick={() => setActiveTab('age')}
                         >
@@ -194,6 +195,7 @@ export function DemographicsCharts({ demographics }: DemographicsChartsProps) {
                             type="button"
                             size="sm"
                             variant={activeTab === 'gender' ? 'default' : 'ghost'}
+                            aria-pressed={activeTab === 'gender'}
                             className="h-7 px-2.5 text-xs"
                             onClick={() => setActiveTab('gender')}
                         >

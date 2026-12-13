@@ -1,5 +1,6 @@
 'use client'
 
+import { useId } from 'react'
 import {
     ResponsiveContainer,
     AreaChart,
@@ -77,6 +78,12 @@ function TrendTooltip({ active, payload, label }: CustomTooltipProps) {
 }
 
 export function UploadTrendChart({ data, granularity }: UploadTrendChartProps) {
+    const gradientPrefix = useId().replace(/:/g, '')
+    const uploadsGradId = `${gradientPrefix}-uploads`
+    const approvedGradId = `${gradientPrefix}-approved`
+    const rejectedGradId = `${gradientPrefix}-rejected`
+    const showSinglePointDot = data.length <= 1 ? { r: 4 } : false
+
     const hasData =
         data.length > 0 &&
         data.some(
@@ -119,15 +126,15 @@ export function UploadTrendChart({ data, granularity }: UploadTrendChartProps) {
                                 margin={{ top: 8, right: 12, left: -12, bottom: 0 }}
                             >
                                 <defs>
-                                    <linearGradient id="trendUploadsGrad" x1="0" y1="0" x2="0" y2="1">
+                                    <linearGradient id={uploadsGradId} x1="0" y1="0" x2="0" y2="1">
                                         <stop offset="5%" stopColor="#3b82f6" stopOpacity={0.28} />
                                         <stop offset="95%" stopColor="#3b82f6" stopOpacity={0.02} />
                                     </linearGradient>
-                                    <linearGradient id="trendApprovedGrad" x1="0" y1="0" x2="0" y2="1">
+                                    <linearGradient id={approvedGradId} x1="0" y1="0" x2="0" y2="1">
                                         <stop offset="5%" stopColor="#22c55e" stopOpacity={0.28} />
                                         <stop offset="95%" stopColor="#22c55e" stopOpacity={0.02} />
                                     </linearGradient>
-                                    <linearGradient id="trendRejectedGrad" x1="0" y1="0" x2="0" y2="1">
+                                    <linearGradient id={rejectedGradId} x1="0" y1="0" x2="0" y2="1">
                                         <stop offset="5%" stopColor="#ef4444" stopOpacity={0.24} />
                                         <stop offset="95%" stopColor="#ef4444" stopOpacity={0.02} />
                                     </linearGradient>
@@ -161,7 +168,8 @@ export function UploadTrendChart({ data, granularity }: UploadTrendChartProps) {
                                     name="Upload"
                                     stroke="#3b82f6"
                                     strokeWidth={2}
-                                    fill="url(#trendUploadsGrad)"
+                                    fill={`url(#${uploadsGradId})`}
+                                    dot={showSinglePointDot}
                                     activeDot={{ r: 4 }}
                                 />
                                 <Area
@@ -170,7 +178,8 @@ export function UploadTrendChart({ data, granularity }: UploadTrendChartProps) {
                                     name="Đã duyệt"
                                     stroke="#22c55e"
                                     strokeWidth={2}
-                                    fill="url(#trendApprovedGrad)"
+                                    fill={`url(#${approvedGradId})`}
+                                    dot={showSinglePointDot}
                                     activeDot={{ r: 4 }}
                                 />
                                 <Area
@@ -179,7 +188,8 @@ export function UploadTrendChart({ data, granularity }: UploadTrendChartProps) {
                                     name="Từ chối"
                                     stroke="#ef4444"
                                     strokeWidth={2}
-                                    fill="url(#trendRejectedGrad)"
+                                    fill={`url(#${rejectedGradId})`}
+                                    dot={showSinglePointDot}
                                     activeDot={{ r: 4 }}
                                 />
                             </AreaChart>

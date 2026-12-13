@@ -107,7 +107,7 @@ export function ActivityTables({
                                             {contributor.phone}
                                         </TableCell>
                                         <TableCell>
-                                            <Badge variant="outline" className="font-normal">
+                                            <Badge variant="outline" className="font-normal whitespace-nowrap">
                                                 {getRegionLabel(contributor.region)}
                                             </Badge>
                                         </TableCell>
