@@ -5,6 +5,7 @@ import { usePathname } from 'next/navigation'
 import { cn } from '@/lib/utils'
 import {
     LayoutDashboard,
+    PieChart,
     Users,
     FileAudio,
     Settings,
@@ -16,6 +17,11 @@ const sidebarItems = [
         title: 'Dashboard',
         href: '/admin/dashboard',
         icon: LayoutDashboard,
+    },
+    {
+        title: 'Dashboard mới',
+        href: '/admin/dashboard-new',
+        icon: PieChart,
     },
     {
         title: 'Người dùng',
