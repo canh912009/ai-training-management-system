@@ -1,3 +1,4 @@
+import Link from 'next/link'
 import { Button } from '@/components/ui/button'
 
 export default function LoginPage() {
@@ -94,13 +95,9 @@ export default function LoginPage() {
                     asChild
                     className="w-full mt-3 bg-purple-600 text-white hover:bg-purple-700"
                 >
-                    <a
-                        href="https://www.google.com"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                    >
-                        Đi tới Google
-                    </a>
+                    <Link href="/ThumbnailFigmaTest">
+                        Đi tới Figma
+                    </Link>
                 </Button>
 
                 <div style={{
